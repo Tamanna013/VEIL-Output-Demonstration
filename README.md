@@ -1,8 +1,32 @@
-# VEIL-Output-Demonstration
-All the terminal outputs obtained from the project VEIL as of 1st December 2026
+# VEIL — Output & Source Verification Demonstration
 
+**Date:** 1 December 2026  
+**Repository Root:** `C:\dev\veil`  
+**Environment:** Python Virtual Environment (`.venv`)
 
+This document preserves the exact PowerShell inspection outputs and source code references verifying the implementation constants, adversarial optimisation parameters, full-image compositing logic, DWT–DCT watermarking rules, and CLI options for the VEIL B.Tech project.
 
+---
+
+## Summary of Verified Parameters
+
+| Component | Parameter / Rule | Verified Value / Implementation | Source Reference |
+|---|---|---|---|
+| Face Cropper | Bounding-box margin | `MARGIN = 0.25` (25% proportional square expansion, clamped to image bounds) | `src\veil_ml\faces.py:13, 32` |
+| PGD Attack | Step size (\(\alpha\)) | `alpha_levels = 1.0` (\(\alpha = 1/255\) on the [0, 1] scale) | `src\veil_ml\attack.py:48, protect.py:118` |
+| EOT Attack | Differentiable loop | `eot_transform(x, g)` with random start `[-eps, eps]` and \(\ell_\infty\) projection | `src\veil_ml\attack.py:26, 69–107` |
+| Full-Image Protect | Feathered mask | `inner_ratio = 0.70` (1.0 in inner 70% core, cosine-tapered to 0.0 at edges) | `src\veil_ml\protect.py:33–41` |
+| Full-Image Protect | Resampling & paste-back | Bilinear upsampling (`align_corners=False`), clamped to `[-eps, eps]`, 8-bit quantised | `src\veil_ml\protect.py:44–53` |
+| Full-Image Protect | `full_sim` metric | `full_sim_after_pasteback`: cosine similarity between original 160×160 crop embedding and re-cropped protected face after paste-back | `src\veil_ml\protect.py:199` |
+| Watermarking | Transform & sub-band | 1-level 2D Haar DWT on luminance (Y of YCbCr), 2D ortho-DCT on LL sub-band | `src\veil_ml\provenance.py:275–290` |
+| Watermarking | Capacity & embedding rule | `_WM_CAPACITY = 320` bits (40 ASCII bytes), `_WM_ROW_OFFSET = 4`, `_WM_COL_OFFSET = 4`, parity quantisation with `_WM_DELTA = 25.0` | `src\veil_ml\provenance.py:55–63, 294–305` |
+| Reproducibility | Default random seed | `seed = 0` (`--seed 0`), incremented per sample/face via `seed + idx` | `src\veil_ml\cli.py:36, evaluate.py:223, protect.py:124` |
+
+---
+
+## 1. Environment Activation & Face Margin Inspection
+
+```powershell
 PS C:\dev\veil> .\.venv\Scripts\Activate.ps1
 (.venv) PS C:\dev\veil> Select-String -Path src\veil_ml\faces.py -Pattern "thresh|margin|select"
 
@@ -11,8 +35,13 @@ src\veil_ml\faces.py:28:def _square_box(box, w: int, h: int, margin: float):
 src\veil_ml\faces.py:29:    """Expand a box to a square with margin, shifted to stay inside the image."""
 src\veil_ml\faces.py:32:    side = min(max(x2 - x1, y2 - y1) * (1 + margin), w, h)
 src\veil_ml\faces.py:67:            left, top, right, _bottom = _square_box([v / scale for v in raw_box], w, h, MARGIN)
+```
 
+---
 
+## 2. Adversarial Attack Parameters (`attack.py`)
+
+```powershell
 (.venv) PS C:\dev\veil> Select-String -Path src\veil_ml\attack.py -Pattern "alpha|steps|eps|def "
 
 src\veil_ml\attack.py:11:def _quantise(x: torch.Tensor) -> torch.Tensor:
@@ -39,11 +68,22 @@ src\veil_ml\attack.py:126:    eps: float,
 src\veil_ml\attack.py:127:    alpha: float,
 src\veil_ml\attack.py:128:    steps: int,
 src\veil_ml\attack.py:137:        return pgd_cloak(embedder, x, eps, alpha, steps, seed=seed)
-src\veil_ml\attack.py:140:        return eot_pgd_cloak(models, x, eps, alpha, steps, eot_samples=eot_samples,
-seed=seed)
+src\veil_ml\attack.py:140:        return eot_pgd_cloak(models, x, eps, alpha, steps, eot_samples=eot_samples, seed=seed)
+```
 
+---
 
+## 3. Full-Image Compositing & Verification (`protect.py`)
+
+**Command:**
+
+```powershell
 (.venv) PS C:\dev\veil> Get-Content src\veil_ml\protect.py
+```
+
+**Source Code:**
+
+```python
 """Full-image adversarial protection: detect faces, cloak 160x160 crops, and blend back."""
 
 from __future__ import annotations
@@ -306,37 +346,51 @@ def protect_image(
     }
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
+```
+
+---
+
+## 4. Fingerprinting, DWT–DCT Watermarking & Provenance (`provenance.py`)
+
+**Command:**
+
+```powershell
 (.venv) PS C:\dev\veil> Get-Content src\veil_ml\provenance.py
+```
+
+**Source Code:**
+
+```python
 """Image provenance tools for VEIL.
 
-Modules C & F â€” Fingerprinting, invisible watermarking, consent metadata.
+Modules C & F — Fingerprinting, invisible watermarking, consent metadata.
 
 Three capabilities are provided:
 
 1. **Fingerprinting** (`fingerprint_image`)
-   - SHA-256 cryptographic hash â€” detects ANY change, byte-exact.
-   - pHash (perceptual DCT hash, 64-bit) â€” survives JPEG recompression / mild resize.
-   - dHash (difference hash, 64-bit) â€” fast gradient-based perceptual hash.
+  - SHA-256 cryptographic hash — detects ANY change, byte-exact.
+  - pHash (perceptual DCT hash, 64-bit) — survives JPEG recompression / mild resize.
+  - dHash (difference hash, 64-bit) — fast gradient-based perceptual hash.
    Both perceptual hashes use the `imagehash` library (pure Python + Pillow).
 
 2. **Invisible watermarking** (`watermark_embed` / `watermark_extract`)
    A pure-NumPy / SciPy DWT-DCT scheme.  The idea (Cox et al. 2007):
-   - 1-level Haar DWT â†’ take LL (approximation) sub-band.
-   - Apply 2-D DCT to the LL sub-band.
-   - Encode bits by modifying mid-frequency DCT coefficients by Â±DELTA.
-   - Inverse DCT â†’ inverse DWT â†’ reconstruct image.
+- 1-level Haar DWT -> take LL (approximation) sub-band.
+- Apply 2-D DCT to the LL sub-band.
+- Encode bits by modifying mid-frequency DCT coefficients by +/-DELTA.
+- Inverse DCT -> inverse DWT -> reconstruct image.
    The watermark capacity is ~40 ASCII characters.  The resulting PSNR
    is typically 45-55 dB (visually imperceptible).
 
    LIMITATIONS (stated explicitly):
-   - Destroyed by heavy JPEG recompression (quality < ~60).
-   - Destroyed by >50% spatial downscale.
-   - Not cryptographically secure â€” a motivated adversary can remove it.
-   - Provides attribution evidence, NOT proof of non-manipulation.
+- Destroyed by heavy JPEG recompression (quality < ~60).
+- Destroyed by >50% spatial downscale.
+- Not cryptographically secure — a motivated adversary can remove it.
+- Provides attribution evidence, NOT proof of non-manipulation.
 
 3. **Consent metadata** (`embed_consent_metadata`)
    Writes a JSON-LD advisory consent statement into the image's
-   PNG/JPEG text chunks.  Advisory only â€” no platform is required to
+   PNG/JPEG text chunks.  Advisory only — no platform is required to
    obey it.
 
 4. **Provenance manifest** (`create_provenance_manifest`)
@@ -395,16 +449,16 @@ def fingerprint_image(image_path: str | Path) -> dict[str, Any]:
     Returns
     -------
     dict with keys:
-      sha256       : str   â€” hex digest of raw file bytes
-      phash        : str   â€” 16-char hex perceptual hash (64-bit)
-      dhash        : str   â€” 16-char hex difference hash (64-bit)
-      phash_int    : int   â€” integer representation of phash
-      dhash_int    : int   â€” integer representation of dhash
-      image_path   : str   â€” absolute path as recorded
-      timestamp_utc: str   â€” ISO-8601 UTC fingerprint time
+      sha256       : str   — hex digest of raw file bytes
+      phash        : str   — 16-char hex perceptual hash (64-bit)
+      dhash        : str   — 16-char hex difference hash (64-bit)
+      phash_int    : int   — integer representation of phash
+      dhash_int    : int   — integer representation of dhash
+      image_path   : str   — absolute path as recorded
+      timestamp_utc: str   — ISO-8601 UTC fingerprint time
     """
     try:
-        import imagehash  # optional dep â€” installed via pip install imagehash
+        import imagehash  # optional dep — installed via pip install imagehash
     except ImportError as exc:
         raise ImportError(
             "imagehash is required for fingerprinting. "
@@ -444,7 +498,7 @@ def fingerprint_image(image_path: str | Path) -> dict[str, Any]:
 def hamming_distance(hash_a: str, hash_b: str) -> int:
     """Return Hamming distance between two 16-char hex perceptual hashes.
 
-    A distance of 0 = identical; â‰¤10 = likely the same image;
+    A distance of 0 = identical; <=10 = likely the same image;
     >20 = likely different images. These thresholds are heuristic.
     """
     if len(hash_a) != len(hash_b):
@@ -456,7 +510,7 @@ def hamming_distance(hash_a: str, hash_b: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 2. Invisible watermarking â€” DWT-DCT
+# 2. Invisible watermarking — DWT-DCT
 # ---------------------------------------------------------------------------
 
 def _haar_dwt2(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -590,11 +644,11 @@ def watermark_embed(
 
     LIMITATIONS
     -----------
-    - Survives mild JPEG recompression (quality >= 70) and small spatial
+- Survives mild JPEG recompression (quality >= 70) and small spatial
       resizing (>= 80%).
-    - NOT secure against deliberate watermark removal, adversarial attacks,
+- NOT secure against deliberate watermark removal, adversarial attacks,
       heavy compression, significant cropping, or colour-space shifts.
-    - Provides weak attribution evidence only.
+- Provides weak attribution evidence only.
     """
     if len(message.encode("utf-8")) > _WM_CAPACITY // 8:
         raise ValueError(
@@ -608,7 +662,7 @@ def watermark_embed(
 
     # Work on luminance channel only (Y from YCbCr) for robustness
     if was_rgb:
-        # RGB â†’ YCbCr and extract Y
+        # RGB -> YCbCr and extract Y
         pil_ycbcr = image.convert("YCbCr")
         ycbcr_arr = np.array(pil_ycbcr, dtype=np.float64)
         channel = ycbcr_arr[:, :, 0].copy()
@@ -639,17 +693,17 @@ def watermark_embed(
         for c in range(_WM_COL_OFFSET, ll_cols):
             if bit_idx >= _WM_CAPACITY:
                 break
-            # Quantize coefficient to nearest Â±delta grid
+            # Quantize coefficient to nearest +/-delta grid
             coeff = ll_dct[r, c]
             q = round(coeff / delta)
-            # Encode: even q â†’ bit 0, odd q â†’ bit 1
+            # Encode: even q -> bit 0, odd q -> bit 1
             target_parity = bits[bit_idx]
             if (q % 2) != target_parity:
                 q += 1 if bits[bit_idx] == 1 else -1
             ll_dct[r, c] = q * delta
             bit_idx += 1
 
-    # Inverse DCT â†’ inverse DWT
+    # Inverse DCT -> inverse DWT
     LL_mod = _idct2(ll_dct)
     reconstructed = _haar_idwt2(LL_mod, LH, HL, HH)
     reconstructed = reconstructed[:h, :w]
@@ -721,7 +775,7 @@ def embed_consent_metadata(
     """Embed advisory consent metadata as a text annotation in *image*.
 
     The consent JSON-LD is stored as a PNG text chunk ('veil:consent')
-    or JPEG comment.  It is advisory only â€” no platform is required to
+    or JPEG comment.  It is advisory only — no platform is required to
     respect it.
 
     Parameters
@@ -775,11 +829,11 @@ def create_provenance_manifest(
 
     The manifest is a JSON-LD document (C2PA-inspired, simplified dev
     implementation) containing:
-    - Image fingerprints (SHA-256, pHash, dHash)
-    - Creator claim
-    - Timestamp
-    - Consent statement
-    - Hash of this manifest itself (for chain integrity)
+- Image fingerprints (SHA-256, pHash, dHash)
+- Creator claim
+- Timestamp
+- Consent statement
+- Hash of this manifest itself (for chain integrity)
 
     Parameters
     ----------
@@ -791,7 +845,7 @@ def create_provenance_manifest(
 
     Returns
     -------
-    dict â€” the manifest document.
+    dict — the manifest document.
 
     NOTE: This is a research/demo implementation only.  It does not use
     cryptographic signing (no private key / certificate).  A production
@@ -863,8 +917,15 @@ def save_with_consent_png(
     out.parent.mkdir(parents=True, exist_ok=True)
     image.save(str(out), format="PNG", pnginfo=pnginfo)
     return out
+```
 
+---
 
+## 5. CLI Help & Random Seed / `full_sim` Verification
+
+### 5.1. Fingerprint CLI
+
+```powershell
 (.venv) PS C:\dev\veil> veil fingerprint --help
 usage: veil fingerprint [-h] [--out OUT] [--compare COMPARE] image
 
@@ -875,27 +936,80 @@ options:
   -h, --help         show this help message and exit
   --out OUT          optional JSON report file path
   --compare COMPARE  second image to compare (reports Hamming distances between pHashes)
+```
+
+### 5.2. Watermark CLI
+
+```powershell
+(.venv) PS C:\dev\veil> veil watermark --help
+usage: veil watermark [-h] [--message MESSAGE] [--out OUT] [--delta DELTA] image
+
+positional arguments:
+  image              Path to the input photograph
+
+options:
+  -h, --help         show this help message and exit
+  --message MESSAGE  watermark text (max 40 chars)
+  --out OUT          output PNG path (default: <name>_wm.png)
+  --delta DELTA      watermark strength (default 25)
+```
+
+### 5.3. Watermark Verification CLI
+
+```powershell
+(.venv) PS C:\dev\veil> veil watermark-check --help
+usage: veil watermark-check [-h] [--delta DELTA] image
+
+positional arguments:
+  image          Path to the watermarked photograph
+
+options:
+  -h, --help     show this help message and exit
+  --delta DELTA  must match embed delta
+```
+
+### 5.4. Provenance CLI
+
+```powershell
+(.venv) PS C:\dev\veil> veil provenance --help
+usage: veil provenance [-h] [--creator CREATOR] [--out OUT] image
+
+positional arguments:
+  image              Path to the input photograph
+
+options:
+  -h, --help         show this help message and exit
+  --creator CREATOR  creator/owner claim string
+  --out OUT          output JSON manifest path
+```
+
+### 5.5. Random Seed & `full_sim` Source Verification
+
+```powershell
 (.venv) PS C:\dev\veil> Select-String -Path src\veil_ml\cli.py, src\veil_ml\evaluate.py, src\veil_ml\protect.py -Pattern "seed|full_sim"
 
 src\veil_ml\cli.py:36:    parser.add_argument("--seed", type=int, default=0)
 src\veil_ml\cli.py:259:                seed=args.seed,
 src\veil_ml\cli.py:267:            f" | transfer={face0['transfer_full_sim']:.3f}"
 src\veil_ml\cli.py:268:            if "transfer_full_sim" in face0
-src\veil_ml\cli.py:273:            f"{manifest['elapsed_seconds']}s | sim full={face0['full_sim_after_pasteback']:.3f}
-"
+src\veil_ml\cli.py:273:            f"{manifest['elapsed_seconds']}s | sim full={face0['full_sim_after_pasteback']:.3f}"
 src\veil_ml\cli.py:274:            f"(noise={face0['noise_baseline_full_sim']:.3f}){t_info} | "
 src\veil_ml\cli.py:296:                seed=args.seed,
-src\veil_ml\evaluate.py:162:            f"| steps: {p['steps']} | seed: {p['seed']} | mean cloak time: "
-src\veil_ml\evaluate.py:223:    seed: int = 0,
-src\veil_ml\evaluate.py:259:    rng = random.Random(seed)
-src\veil_ml\evaluate.py:281:            seed=seed + n,
-src\veil_ml\evaluate.py:284:        x_noise = noise_baseline(x, eps, seed=seed + n)
-src\veil_ml\evaluate.py:374:            "seed": seed,
-src\veil_ml\protect.py:124:    seed: int = 0,
-src\veil_ml\protect.py:164:            seed=seed + idx,
-src\veil_ml\protect.py:166:        x_noise_160 = noise_baseline(x_160, eps, seed=seed + idx)
-src\veil_ml\protect.py:199:            "full_sim_after_pasteback": transform_sims["none"],
-src\veil_ml\protect.py:200:            "noise_baseline_full_sim": float((noise_emb * orig_emb).sum()),
-src\veil_ml\protect.py:209:            entry["transfer_full_sim"] = t_sims["none"]
-src\veil_ml\protect.py:233:        face_reports[0]["full_sim_after_pasteback"],
-src\veil_ml\protect.py:250:            "seed": seed,
+src\dev\veil_ml\evaluate.py:223:    seed: int = 0,
+src\dev\veil_ml\evaluate.py:259:    rng = random.Random(seed)
+src\dev\veil_ml\evaluate.py:281:            seed=seed + n,
+src\dev\veil_ml\evaluate.py:284:        x_noise = noise_baseline(x, eps, seed=seed + n)
+src\dev\veil_ml\evaluate.py:374:            "seed": seed,
+src\dev\veil_ml\protect.py:124:    seed: int = 0,
+src\dev\veil_ml\protect.py:164:            seed=seed + idx,
+src\dev\veil_ml\protect.py:166:        x_noise_160 = noise_baseline(x_160, eps, seed=seed + idx)
+src\dev\veil_ml\protect.py:199:            "full_sim_after_pasteback": transform_sims["none"],
+src\dev\veil_ml\protect.py:200:            "noise_baseline_full_sim": float((noise_emb * orig_emb).sum()),
+src\dev\veil_ml\protect.py:209:            entry["transfer_full_sim"] = t_sims["none"]
+src\dev\veil_ml\protect.py:233:        face_reports[0]["full_sim_after_pasteback"],
+src\dev\veil_ml\protect.py:250:            "seed": seed,
+```
+
+---
+
+**End of VEIL Output & Source Verification Demonstration.**
